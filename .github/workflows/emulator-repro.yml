@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Download APK
-        run: curl -L -o liruo.apk "https://muse.ai/files/1480269408493606/4595562710657486/tl6whh4z1ipzpful5co7zqg8/liruo-1.0.0-105-x86_64.apk" && ls -lh liruo.apk
+        run: curl -L -o liruo.apk "$(cat apk-url.txt)" && ls -lh liruo.apk
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
