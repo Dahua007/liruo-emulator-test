@@ -1,2 +1,1 @@
-https://muse.ai/files/1480269408493606/2142402853083970/22oge6ea9zdusz8vipar7gq8/liruo-1.0.0-108-x86_64.apk
-# rerun 108
+https://muse.ai/files/1480269408493606/2142402853083970/22oge6ea9zdusz8vipar7gq8/liruo-1.0.0-108-x86_64.apk?rerun=1
