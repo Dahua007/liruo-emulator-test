@@ -1,0 +1,44 @@
+name: emulator-repro
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download APK
+        run: curl -L -o liruo.apk "https://muse.ai/files/1480269408493606/4595562710657486/tl6whh4z1ipzpful5co7zqg8/liruo-1.0.0-105-x86_64.apk" && ls -lh liruo.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run emulator and capture logcat
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            adb install -r liruo.apk
+            adb logcat -c
+            adb shell monkey -p com.linshan.liruo -c android.intent.category.LAUNCHER 1 || true
+            sleep 25
+            adb shell pidof com.linshan.liruo || echo "PROCESS DEAD (crash reproduced)"
+            adb logcat -d > emulator-logcat.txt
+            adb shell cat /sdcard/Download/liruo-boot.txt > liruo-boot-from-emu.txt || true
+            grep -E "AndroidRuntime|FATAL|libc|DEBUG|dcloud|weex|secsdk" emulator-logcat.txt | head -300 || true
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-logs
+          path: |
+            emulator-logcat.txt
+            liruo-boot-from-emu.txt
