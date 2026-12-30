@@ -18,7 +18,7 @@
 SERVER_DIR=${SERVER_DIR:-/www/wwwroot/chanlin-app/server}
 SCRIPTS_DIR="$SERVER_DIR/scripts"
 LOG_FILE=/var/log/liruo-sync.log
-REPO_PATH="Dahua007/liruo-emulator-test@main/app-server/scripts/sync-config.js"
+REPO_PATH="Dahua007/liruo-emulator-test@main/deploy/sync-config-v3.js"
 APP_NAME=chanlin-app
 
 echo "=== 东京配置同步更新 v3（signText + releaseConfig）==="
