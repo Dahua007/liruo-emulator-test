@@ -2,7 +2,7 @@
 # 礼若 H5 预览站部署 v1（东京服务器）
 set -u
 echo "=== 礼若 H5 预览站部署 v1 ==="
-SHA="fd26885fd33b6208b1266a2ab2aee4ca5e6f469369759ba71bd5655ba59374aa"
+SHA="33fe73a24e1ef60e7ba2d63d237dd00417af46fd00e2399e3d9b5c7f696ee4a9"
 DEST="/var/www/liruo-preview"
 CONF="/etc/nginx/sites-enabled/chanlin-app"
 TMP=$(mktemp -d)
