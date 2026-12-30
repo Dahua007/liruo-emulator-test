@@ -22,8 +22,10 @@
  * 同步范围与字段映射（以国内公开接口实际返回为准，2026-12-29 核对）：
  *   GET /api/config/home        -> config.homeConfig（覆盖 banners/activityBanners/
  *                                  signBanner/entries/cardBgs/tools/functions/
- *                                  fortuneRate；signText/restoreFortuneCost/
- *                                  fukaDropDates 等公开接口没有的字段保留本地值）
+ *                                  fortuneRate；restoreFortuneCost/fukaDropDates
+ *                                  等公开接口没有的字段保留本地值；signText 见
+ *                                  /api/config/app，旧版国内无该字段时用本接口
+ *                                  signLine 兜底合成，见 applyHome 注释）
  *   GET /api/config/app         -> buddhas 全量替换（保留 id；egg 彩蛋字段公开
  *                                  接口不下发，保留本地同 id 的值）
  *                                  + config.chanlinConfig（横幅/标签/背景/供灯图/
@@ -31,6 +33,12 @@
  *                                  同修人数范围；luckyNumberBg/fukaBackgrounds/
  *                                  fukaBlessings/flowerHours 保留本地值）
  *                                  + homeConfig.incenseImage（香炉图）
+ *                                  + homeConfig.signText（签到每日一语完整配置
+ *                                  lines/startDate/updatedAt；字段缺失=国内旧版，
+ *                                  保留本地值并走 signLine 兜底；字段为 null=
+ *                                  国内已删除，同步清空本地）
+ *                                  + config.releaseConfig（释归生灵 dailyLimit+
+ *                                  animals；字段缺失/不合法保留本地值）
  *   GET /api/config/system      -> config.systemConfig（协议/会员说明/会员等级；
  *                                  xpayProductId 公开接口不下发，保留本地同 id 值）
  *   GET /api/fortune/recharge   -> homeConfig.fortuneRate（宝石汇率；档位在代码里固定）
@@ -55,7 +63,7 @@ const BASE_URL = (process.env.SYNC_BASE_URL || 'https://api.linshan.xyz').replac
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '../chanlin.db');
 const CHECK_ONLY = process.argv.includes('--check');
 const TIMEOUT_MS = Number(process.env.SYNC_TIMEOUT_MS) || 15000;
-const CONFIG_KEYS = ['homeConfig', 'chanlinConfig', 'systemConfig', 'meditationSoundConfig'];
+const CONFIG_KEYS = ['homeConfig', 'chanlinConfig', 'systemConfig', 'meditationSoundConfig', 'releaseConfig'];
 
 function log(msg) {
   const t = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
@@ -144,7 +152,56 @@ const str = (v) => (typeof v === 'string' ? v : '');
 const num = (v, dflt) => { const n = Number(v); return Number.isFinite(n) ? n : dflt; };
 
 // ---------- 各部分映射（返回 true=已应用，false=结构不合法跳过） ----------
-function applyHome(db, data) {
+// 北京时间今日日期 YYYY-MM-DD（与 services/signText.dateStr 同口径）
+function beijingToday() {
+  const d = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  const pad = (n) => (n < 10 ? '0' + n : String(n));
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+}
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// 校验/清洗 signText 完整配置；不合法返回 null（调用方保留本地旧值）
+function sanitizeSignText(v) {
+  if (!isObj(v) || !Array.isArray(v.lines) || !v.lines.length || v.lines.length > 5000) return null;
+  if (v.lines.some((l) => typeof l !== 'string' || !l.trim() || l.length > 500)) return null;
+  return {
+    lines: v.lines.slice(),
+    startDate: DATE_RE.test(str(v.startDate)) ? v.startDate : '',
+    updatedAt: str(v.updatedAt)
+  };
+}
+// 本地 signText 今日应展示的文案（复刻 services/signText.meta 的取行规则，
+// 避免同步脚本依赖服务代码版本）；无有效配置返回 null
+function signTextTodayText(signText) {
+  const clean = sanitizeSignText(signText);
+  if (!clean) return null;
+  const count = clean.lines.length;
+  let index = 0;
+  if (clean.startDate) {
+    const days = Math.floor((Date.parse(beijingToday() + 'T00:00:00Z') -
+      Date.parse(clean.startDate + 'T00:00:00Z')) / 86400000);
+    index = ((days % count) + count) % count;
+  }
+  return clean.lines[index];
+}
+// 校验/清洗 releaseConfig；不合法返回 null（调用方保留本地旧值）
+function sanitizeReleaseConfig(v) {
+  if (!isObj(v) || !Array.isArray(v.animals) || v.animals.length > 200) return null;
+  const dailyLimit = Math.floor(num(v.dailyLimit, 0));
+  if (dailyLimit < 1 || dailyLimit > 10000) return null;
+  const animals = [];
+  for (const a of v.animals) {
+    if (!a || a.id === undefined || a.id === null || a.id === '' || !str(a.name)) return null;
+    animals.push({
+      id: a.id,
+      name: str(a.name).slice(0, 50),
+      emoji: str(a.emoji).slice(0, 20),
+      image: str(a.image).slice(0, 500)
+    });
+  }
+  return { dailyLimit, animals };
+}
+
+function applyHome(db, data, ctx) {
   if (!isObj(data) || !Array.isArray(data.banners) || !Array.isArray(data.functions)) return false;
   const cfg = getConfig(db, 'homeConfig') || {};
   cfg.banners = data.banners;
@@ -155,8 +212,41 @@ function applyHome(db, data) {
   cfg.tools = Array.isArray(data.tools) ? data.tools.slice(0, 3) : [];
   cfg.functions = data.functions;
   if (num(data.fortuneRate, 0) > 0) cfg.fortuneRate = num(data.fortuneRate, cfg.fortuneRate);
-  // signText / restoreFortuneCost / fukaDropDates / incenseImage 公开接口没有，
-  // cfg 里原有的值原样保留（incenseImage 由 /config/app 部分更新）。
+  // restoreFortuneCost / fukaDropDates 公开接口没有，cfg 里原有的值原样保留
+  //（incenseImage / signText 由 /config/app 部分更新）。
+  //
+  // signText 兜底合成：国内旧版 /config/app 无 signText 字段（或该接口本轮
+  // 拉取失败）时，完整 lines 拿不到，但 /config/home 的 signLine 带今日文案。
+  // 合成方式：lines 填满 count 个槽位、每槽都是今日文案，startDate 沿用
+  // signLine.startDate——这样东京 /config/home 的 signLine 的
+  // count/dayIndex/text/startDate 今天与国内完全一致；带 synthesized 标记，
+  // 国内新版字段一到即被完整配置覆盖。局限：只有今日文案是真的，其余槽位
+  // 是占位；靠每 10 分钟同步在跨天后刷新，若同步中断多日，文案会停留在
+  // 最后一次合成的那句（dayIndex 照常推进、text 不变）。
+  // 本地已有完整（非合成）signText 且今日文案与国内一致时不覆盖，避免把
+  // 真配置降级成合成配置；不一致说明国内已换文件，今日文案优先，改合成。
+  const appHasSignTextField = !!(ctx && isObj(ctx.app) && 'signText' in ctx.app);
+  const signLine = isObj(data.signLine) ? data.signLine : null;
+  if (!appHasSignTextField && signLine && str(signLine.text).trim() && str(signLine.text).length <= 500) {
+    const local = cfg.signText;
+    const localIsReal = isObj(local) && !local.synthesized && !!sanitizeSignText(local);
+    if (!(localIsReal && signTextTodayText(local) === signLine.text)) {
+      const count = Math.floor(num(signLine.count, 0));
+      const validCount = count >= 1 && count <= 5000;
+      const synthesized = {
+        lines: Array(validCount ? count : 1).fill(signLine.text),
+        startDate: DATE_RE.test(str(signLine.startDate)) ? signLine.startDate : beijingToday(),
+        updatedAt: '',
+        synthesized: true,
+        synthesizedFrom: 'config/home signLine',
+        synthesizedOn: beijingToday()
+      };
+      if (JSON.stringify(local) !== JSON.stringify(synthesized)) {
+        cfg.signText = synthesized;
+        log(`⚠ 国内 /config/app 无 signText 字段，已用 signLine 合成今日文案（count=${synthesized.lines.length}，局限见脚本注释）`);
+      }
+    }
+  }
   setConfig(db, 'homeConfig', cfg);
   return true;
 }
@@ -236,6 +326,43 @@ function applyApp(db, data) {
     const home = getConfig(db, 'homeConfig') || {};
     home.incenseImage = data.incenseImage;
     setConfig(db, 'homeConfig', home);
+  }
+
+  // 签到每日一语完整配置 -> homeConfig.signText
+  // 字段缺失（国内旧版）：不动本地（applyHome 已用 signLine 兜底合成今日文案）
+  // 字段为 null（国内已删除）：同步清空本地
+  // 字段不合法：保留本地旧值并记日志，绝不因脏数据清空
+  if ('signText' in data) {
+    const home = getConfig(db, 'homeConfig') || {};
+    if (data.signText === null) {
+      if (home.signText) { delete home.signText; setConfig(db, 'homeConfig', home); log('✓ signText 国内已删除，本地已清空'); }
+    } else {
+      const clean = sanitizeSignText(data.signText);
+      if (!clean) log('✗ signText 结构不合法，保留本地旧值');
+      else if (JSON.stringify(home.signText) !== JSON.stringify(clean)) {
+        home.signText = clean;
+        setConfig(db, 'homeConfig', home);
+        log(`✓ signText 已同步（${clean.lines.length} 行，startDate=${clean.startDate || '无'}）`);
+      }
+    }
+  } else {
+    log('⚠ 国内 /config/app 无 signText 字段（旧版未部署），保留本地/兜底合成值');
+  }
+
+  // 释归生灵配置 -> config.releaseConfig（/release/status 需登录，只能靠这里同步）
+  // 字段缺失（国内旧版）/不合法：保留本地旧值；animals 为空数组视为国内已清空，照常同步
+  if ('releaseConfig' in data) {
+    const clean = sanitizeReleaseConfig(data.releaseConfig);
+    if (!clean) log('✗ releaseConfig 结构不合法，保留本地旧值');
+    else {
+      if (!clean.animals.length) log('⚠ releaseConfig.animals 为空数组，按国内已清空同步');
+      if (JSON.stringify(getConfig(db, 'releaseConfig')) !== JSON.stringify(clean)) {
+        setConfig(db, 'releaseConfig', clean);
+        log(`✓ releaseConfig 已同步（dailyLimit=${clean.dailyLimit}，animals=${clean.animals.length}）`);
+      }
+    }
+  } else {
+    log('⚠ 国内 /config/app 无 releaseConfig 字段（旧版未部署），保留本地旧值');
   }
   return true;
 }
@@ -347,9 +474,11 @@ async function main() {
       let ok = 0;
       db.run('BEGIN');
       try {
+        // ctx 供 applyHome 判断 /config/app 是否带 signText 字段（决定是否兜底合成）
+        const ctx = { home: fetched[0], app: fetched[1] };
         sections.forEach(([name, , apply], i) => {
           if (fetched[i] === null) return; // 拉取失败已记日志，保留旧配置
-          if (apply(db, fetched[i])) { ok++; log(`✓ ${name} 已同步`); }
+          if (apply(db, fetched[i], ctx)) { ok++; log(`✓ ${name} 已同步`); }
           else log(`✗ ${name} 返回结构不合法，保留旧配置`);
         });
         db.run('COMMIT');
